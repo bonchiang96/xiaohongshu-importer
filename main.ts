@@ -14,6 +14,42 @@ const DEFAULT_SETTINGS: XHSImporterSettings = {
 	downloadMedia: false,
 };
 
+// Note data in one shape, whichever page layout it came from
+interface XHSNote {
+	title: string;
+	content: string;
+	images: string[];
+	videoUrl: string | null;
+	isVideo: boolean;
+}
+
+// Why a page gave no note. The code is shown to the user so a bug report says which case it was.
+type FailureCode = "XHS-FORMAT" | "XHS-LOGIN" | "XHS-UNAVAILABLE" | "XHS-NO-DATA" | "XHS-NETWORK";
+
+const FAILURE_MESSAGES: Record<FailureCode, string> = {
+	"XHS-FORMAT": "小红书的页面格式改了，插件读不懂，请到 GitHub 回报这段讯息。 / Xiaohongshu changed its page format; please report this message on GitHub.",
+	"XHS-LOGIN": "小红书要求登录或验证，没有给出笔记内容，请稍后再试。 / Xiaohongshu asked for a login or verification; please try again later.",
+	"XHS-UNAVAILABLE": "小红书没有给出这篇笔记：可能已删除、设为私密、链接过期，或你的网络被限制。请重新复制分享链接再试。 / Xiaohongshu did not return this note: it may be deleted, private, an expired link, or restricted on your network. Copy a fresh share link and try again.",
+	"XHS-NO-DATA": "小红书返回的页面里没有笔记资料，请稍后再试；一直这样的话请到 GitHub 回报。 / The page came back without note data; try again later, and report it on GitHub if it persists.",
+	"XHS-NETWORK": "连接不到小红书，请检查网络。 / Could not reach Xiaohongshu; please check your connection.",
+};
+
+// Most useful reason first, for when the two attempts fail differently
+const FAILURE_PRIORITY: FailureCode[] = ["XHS-FORMAT", "XHS-LOGIN", "XHS-UNAVAILABLE", "XHS-NO-DATA", "XHS-NETWORK"];
+
+class XHSImportError extends Error {
+	constructor(public code: FailureCode, public detail: string) {
+		super(`${FAILURE_MESSAGES[code]} [${code}] ${detail}`);
+	}
+}
+
+// Xiaohongshu serves a different page per device, and some links only open on one of them.
+// Without a User-Agent of our own, the page depends on the device Obsidian runs on.
+const PAGE_ATTEMPTS = [
+	{ name: "desktop", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
+	{ name: "mobile", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1" },
+];
+
 export default class XHSImporterPlugin extends Plugin {
 	settings: XHSImporterSettings;
 
@@ -75,21 +111,22 @@ export default class XHSImporterPlugin extends Plugin {
 
 	// Extract Xiaohongshu URL from share text
 	extractURL(shareText: string): string | null {
-		// First try to match mobile share links
-		const mobileUrlMatch = shareText.match(/http:\/\/xhslink\.com\/a?o?\/[^\s,，]+/);
+		// First try to match mobile share links (xhslink.com and the newer xhslink.cn, any path)
+		const mobileUrlMatch = shareText.match(/https?:\/\/xhslink\.(?:com|cn)\/[A-Za-z0-9._~%\/?=&-]+/);
 		if (mobileUrlMatch) {
-				return mobileUrlMatch[0];
+			return mobileUrlMatch[0];
 		}
-		
-		// Then try to match desktop/web links (both discovery/item and explore formats)
-		const webUrlMatch = shareText.match(/https:\/\/www\.xiaohongshu\.com\/(?:discovery\/item|explore)\/[a-zA-Z0-9]+(?:\?[^\s,，]*)?/);
+
+		// Then try to match desktop/web links (both discovery/item and explore formats).
+		// Outside mainland China the site now lives on rednote.com.
+		const webUrlMatch = shareText.match(/https?:\/\/(?:www\.)?(?:xiaohongshu|rednote)\.com\/(?:discovery\/item|explore)\/[a-zA-Z0-9]+(?:\?[^\s,，]*)?/);
 		if (webUrlMatch) {
 			// Normalize explore URLs to discovery/item format
-			return webUrlMatch[0].replace('/explore/', '/discovery/item/');
+			return webUrlMatch[0].replace("/explore/", "/discovery/item/");
 		}
-		
+
 		return null;
-}
+	}
 
 	// Sanitize title for media filenames, removing emojis and special characters
 	sanitizeFilename(title: string): string {
@@ -120,15 +157,8 @@ export default class XHSImporterPlugin extends Plugin {
 	// Main function to import a Xiaohongshu note
 	async importXHSNote(url: string, category: string, downloadMedia: boolean) {
 		try {
-			const response = await requestUrl({ url });
-			const html = response.text;
-
-			// Extract note details
-			const title = this.extractTitle(html);
-			const videoUrl = this.extractVideoUrl(html);
-			const images = this.extractImages(html);
-			const content = this.extractContent(html);
-			const isVideo = this.isVideoNote(html);
+			// Throws instead of returning an empty note, so a failed import never leaves a file behind
+			const { title, videoUrl, images, content, isVideo } = await this.fetchNote(url);
 
 			// Build frontmatter and initial Markdown
 			const noteDate = new Date().toISOString().split("T")[0];
@@ -153,7 +183,7 @@ category: ${category}
 			safeTitle = safeTitle.length > 0 ? safeTitle : "Untitled";
 			safeTitle = safeTitle.substring(0, 50);
 			const filename = isVideo ? `[V]${safeTitle}` : safeTitle;
-			const filePath = `${folderPath}/${filename}.md`;
+			const filePath = await this.uniqueNotePath(folderPath, filename);
 
 			// Stricter sanitization for media filenames
 			const mediaSafeTitle = this.sanitizeFilename(title);
@@ -244,110 +274,170 @@ category: ${category}
 			new Notice(`Imported Xiaohongshu note as ${filePath}`);
 		} catch (error) {
 			console.log(`Failed to import note from ${url}: ${error.message}`);
-			new Notice(`Failed to import note: ${error.message}`);
+			// Longer than the default so the code can be read or captured for a bug report
+			new Notice(`Failed to import note: ${error.message}`, 20000);
 		}
 	}
 
-	// Extract note title from HTML
-	extractTitle(html: string): string {
-		const match = html.match(/<title>(.*?)<\/title>/);
-		return match ? match[1].replace(" - 小红书", "") : "Untitled Xiaohongshu Note";
+	// Two notes can share a title; number the later ones instead of failing
+	async uniqueNotePath(folderPath: string, filename: string): Promise<string> {
+		let path = `${folderPath}/${filename}.md`;
+		for (let n = 2; await this.app.vault.adapter.exists(path); n++) {
+			path = `${folderPath}/${filename} (${n}).md`;
+		}
+		return path;
 	}
 
-	// Extract image URLs from note data
-	extractImages(html: string): string[] {
-		const stateMatch = html.match(/window\.__INITIAL_STATE__=(.*?)<\/script>/s);
-		if (!stateMatch) return [];
+	// Load the page as a desktop browser, then as a phone, until one of them holds the note
+	async fetchNote(url: string): Promise<XHSNote> {
+		const noteId = url.match(/\/(?:item|explore)\/([a-zA-Z0-9]+)/)?.[1] ?? null;
+		const failures: { code: FailureCode; detail: string }[] = [];
 
-		try {
-			const jsonStr = stateMatch[1].trim();
-			const cleanedJson = jsonStr.replace(/undefined/g, "null");
-			const state = JSON.parse(cleanedJson);
-			const noteId = Object.keys(state.note.noteDetailMap)[0];
-			const imageList = state.note.noteDetailMap[noteId].note.imageList || [];
-			return imageList
-				.map((img: any) => img.urlDefault || "")
-				.filter((url: string) => url && url.startsWith("http"));
-		} catch (e) {
-			console.log(`Failed to parse images: ${e.message}`);
-			return [];
-		}
-	}
-
-	// Extract video URL from note data
-	extractVideoUrl(html: string): string | null {
-		const stateMatch = html.match(/window\.__INITIAL_STATE__=(.*?)<\/script>/s);
-		if (!stateMatch) return null;
-
-		try {
-			const jsonStr = stateMatch[1].trim();
-			const cleanedJson = jsonStr.replace(/undefined/g, "null");
-			const state = JSON.parse(cleanedJson);
-			const noteId = Object.keys(state.note.noteDetailMap)[0];
-			const noteData = state.note.noteDetailMap[noteId].note;
-			const videoInfo = noteData.video;
-
-			if (!videoInfo || !videoInfo.media || !videoInfo.media.stream) return null;
-
-			if (videoInfo.media.stream.h264 && videoInfo.media.stream.h264.length > 0) {
-				return videoInfo.media.stream.h264[0].masterUrl || null;
-			}
-			if (videoInfo.media.stream.h265 && videoInfo.media.stream.h265.length > 0) {
-				return videoInfo.media.stream.h265[0].masterUrl || null;
-			}
-			return null;
-		} catch (e) {
-			console.log(`Failed to parse video URL: ${e.message}`);
-			return null;
-		}
-	}
-
-	// Extract note content from HTML or JSON
-	extractContent(html: string): string {
-		const divMatch = html.match(/<div id="detail-desc" class="desc">([\s\S]*?)<\/div>/);
-		if (divMatch) {
-			return divMatch[1]
-				.replace(/<[^>]+>/g, "")
-				.replace(/\[话题\]/g, "")
-				.replace(/\[[^\]]+\]/g, "")
-				.trim() || "Content not found";
-		}
-
-		const stateMatch = html.match(/window\.__INITIAL_STATE__=(.*?)<\/script>/s);
-		if (stateMatch) {
+		for (const attempt of PAGE_ATTEMPTS) {
 			try {
-				const jsonStr = stateMatch[1].trim();
-				const cleanedJson = jsonStr.replace(/undefined/g, "null");
-				const state = JSON.parse(cleanedJson);
-				const noteId = Object.keys(state.note.noteDetailMap)[0];
-				const desc = state.note.noteDetailMap[noteId].note.desc || "";
-				return desc
-					.replace(/\[话题\]/g, "")
-					.replace(/\[[^\]]+\]/g, "")
-					.trim() || "Content not found";
-			} catch (e) {
-				console.log(`Failed to parse content from JSON: ${e.message}`);
+				const response = await requestUrl({
+					url,
+					headers: {
+						"User-Agent": attempt.userAgent,
+						"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+						"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+					},
+					throw: false,
+				});
+				try {
+					return this.parseNote(response.text, noteId);
+				} catch (error) {
+					if (!(error instanceof XHSImportError)) throw error;
+					const code = this.codeForStatus(response.status) ?? error.code;
+					failures.push({ code, detail: `${attempt.name}: HTTP ${response.status}, ${code}, ${error.detail}` });
+				}
+			} catch (error) {
+				failures.push({ code: "XHS-NETWORK", detail: `${attempt.name}: ${error.message}` });
 			}
 		}
-		return "Content not found";
+
+		const code = FAILURE_PRIORITY.find((c) => failures.some((f) => f.code === c)) ?? "XHS-NO-DATA";
+		throw new XHSImportError(code, failures.map((f) => f.detail).join(" | "));
 	}
 
-	// Determine if the note is a video note
-	isVideoNote(html: string): boolean {
-		const stateMatch = html.match(/window\.__INITIAL_STATE__=(.*?)<\/script>/s);
-		if (!stateMatch) return false;
+	// The HTTP status, when it already says why there is no note (461 and 471 are Xiaohongshu's verification pages)
+	codeForStatus(status: number): FailureCode | null {
+		if (status === 404 || status === 410) return "XHS-UNAVAILABLE";
+		if ([401, 403, 429, 461, 471].includes(status)) return "XHS-LOGIN";
+		return null;
+	}
 
-		try {
-			const jsonStr = stateMatch[1].trim();
-			const cleanedJson = jsonStr.replace(/undefined/g, "null");
-			const state = JSON.parse(cleanedJson);
-			const noteId = Object.keys(state.note.noteDetailMap)[0];
-			const noteType = state.note.noteDetailMap[noteId].note.type;
-			return noteType === "video";
-		} catch (e) {
-			console.log(`Failed to determine note type: ${e.message}`);
-			return false;
+	// Read the note out of a page, or throw an XHSImportError that says why there is none
+	parseNote(html: string, noteId: string | null): XHSNote {
+		const pageTitle = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/)?.[1] ?? "").trim();
+		const stateMatch = html.match(/window\.__INITIAL_STATE__\s*=\s*([\s\S]*?)<\/script>/);
+
+		let state: any = null;
+		let parseError = "";
+		if (stateMatch) {
+			const json = this.stateToJson(stateMatch[1].trim().replace(/;$/, ""));
+			try {
+				state = JSON.parse(json);
+			} catch (e) {
+				// Quote the spot that broke, which is what is needed to fix the next format change
+				const position = Number(e.message.match(/position (\d+)/)?.[1] ?? NaN);
+				parseError = isNaN(position) ? e.message : `near "${json.slice(Math.max(0, position - 30), position + 20)}"`;
+			}
 		}
+
+		const note = this.findNote(state, noteId);
+		if (note) {
+			const isVideo = note.type === "video";
+			return {
+				title: note.title || pageTitle.replace(/ - (?:小红书|rednote)$/, "") || "Untitled Xiaohongshu Note",
+				content: this.cleanDescription(note.desc || ""),
+				images: this.getImageUrls(note),
+				videoUrl: this.getVideoUrl(note),
+				isVideo,
+			};
+		}
+
+		const detail = `title "${pageTitle.slice(0, 40)}"`;
+		if (parseError) throw new XHSImportError("XHS-FORMAT", `${detail}, ${parseError}`);
+		if (/登录|验证|captcha|log ?in|verif/i.test(pageTitle)) throw new XHSImportError("XHS-LOGIN", detail);
+		if (!state) throw new XHSImportError("XHS-NO-DATA", detail);
+		// A normal page that carries no note is Xiaohongshu's "page is gone" page or its home page
+		if (state.note?.noteDetailMap || state.noteData) throw new XHSImportError("XHS-UNAVAILABLE", detail);
+		throw new XHSImportError("XHS-FORMAT", `${detail}, keys ${Object.keys(state).slice(0, 8).join(",")}`);
+	}
+
+	// The state is a JavaScript object, not JSON: it can hold undefined, new Map([]), new Set([]) and so on.
+	// Turn those into null, but only outside strings so the note's own text is never touched.
+	stateToJson(source: string): string {
+		const token = /"[^"\\]*(?:\\[\s\S][^"\\]*)*"|\bnew\s+[\w$.]+\s*\(|\b(?:undefined|NaN|Infinity)\b/g;
+		let result = "";
+		let last = 0;
+		let match: RegExpExecArray | null;
+		while ((match = token.exec(source))) {
+			result += source.slice(last, match.index);
+			if (match[0][0] === '"') {
+				// JSON does not allow raw control characters inside strings
+				result += match[0].replace(/[\u0000-\u001f]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+			} else {
+				if (match[0].endsWith("(")) token.lastIndex = this.endOfCall(source, token.lastIndex);
+				result += "null";
+			}
+			last = token.lastIndex;
+		}
+		return result + source.slice(last);
+	}
+
+	// Index just after the ")" that closes a call whose arguments start at the given index
+	endOfCall(source: string, start: number): number {
+		const token = /"[^"\\]*(?:\\[\s\S][^"\\]*)*"|[()]/g;
+		token.lastIndex = start;
+		let depth = 1;
+		let match: RegExpExecArray | null;
+		while (depth > 0 && (match = token.exec(source))) {
+			if (match[0] === "(") depth++;
+			if (match[0] === ")") depth--;
+		}
+		return depth === 0 ? token.lastIndex : source.length;
+	}
+
+	// Find the note in the desktop layout, then in the mobile one
+	findNote(state: any, noteId: string | null): any | null {
+		const hasNote = (note: any) => !!note && !!(note.title || note.desc || note.imageList?.length || note.video);
+
+		const map = state?.note?.noteDetailMap;
+		if (map) {
+			// Without an id (short links) the page's own first note is the shared one
+			const ids = noteId ? [noteId] : [state.note.firstNoteId, ...Object.keys(map)];
+			for (const id of ids) {
+				if (hasNote(map[id]?.note)) return map[id].note;
+			}
+		}
+
+		const mobileNote = state?.noteData?.data?.noteData;
+		const isOtherNote = !!noteId && !!mobileNote?.noteId && mobileNote.noteId !== noteId;
+		return hasNote(mobileNote) && !isOtherNote ? mobileNote : null;
+	}
+
+	// Image URLs; desktop pages use urlDefault, mobile pages use url
+	getImageUrls(note: any): string[] {
+		return (note.imageList || [])
+			.map((img: any) => img.urlDefault || img.url || "")
+			.map((url: string) => (url.startsWith("//") ? `https:${url}` : url))
+			.filter((url: string) => url.startsWith("http"));
+	}
+
+	// Video URL, preferring h264
+	getVideoUrl(note: any): string | null {
+		const stream = note.video?.media?.stream;
+		return stream?.h264?.[0]?.masterUrl || stream?.h265?.[0]?.masterUrl || null;
+	}
+
+	// Remove topic and sticker markers from the note text
+	cleanDescription(desc: string): string {
+		return desc
+			.replace(/\[话题\]/g, "")
+			.replace(/\[[^\]]+\]/g, "")
+			.trim();
 	}
 
 	// Extract tags from content
