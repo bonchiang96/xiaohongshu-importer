@@ -1,6 +1,6 @@
 # Xiaohongshu Importer for Obsidian
 
-**Version**: 1.1.3  
+**Version**: 1.1.4  
 **Author**: bnchiang96  
 **Repository**: [https://github.com/bnchiang96/xiaohongshu-importer](https://github.com/bnchiang96/xiaohongshu-importer)  
 **License**: MIT
@@ -41,7 +41,7 @@ The Xiaohongshu Importer plugin is now available in the Obsidian Community Plugi
 
 If you prefer to install the plugin manually or need a specific version, you can download the release files and install them directly.
 
-1. Download the latest release ZIP file from the GitHub releases page: [Xiaohongshu-Importer-v1.1.3.zip](https://github.com/bnchiang96/xiaohongshu-importer/releases/download/1.1.3/Xiaohongshu-Importer-v1.1.3.zip).
+1. Download the latest release ZIP file from the GitHub releases page: [Xiaohongshu-Importer-v1.1.4.zip](https://github.com/bonchiang96/xiaohongshu-importer/releases/download/1.1.4/Xiaohongshu-Importer-v1.1.4.zip).
 2. Extract the ZIP file to obtain `main.js`, `manifest.json`, and `styles.css`.
 3. Copy these files to your Obsidian vault’s plugins directory:
    - On desktop: `<vault>/.obsidian/plugins/xiaohongshu-importer/`
@@ -103,8 +103,12 @@ If you prefer to install the plugin manually or need a specific version, you can
 - **"No valid Xiaohongshu URL found in the text"**:
 	- Ensure you’ve pasted a valid Xiaohongshu share link or text containing a URL (including `http://xhslink.com/a/...`, `discovery/item`, or `explore` URLs).
 - **"Failed to import note"**:
-	- Check your internet connection and ensure the URL is accessible.
-	- Verify that the note is public and not restricted.
+	- No note is created when an import fails. The message ends with a code that says why:
+		- `XHS-UNAVAILABLE`: Xiaohongshu did not return the note. It may be deleted, private, an expired link, or restricted on your network. Copy a fresh share link and try again.
+		- `XHS-LOGIN`: Xiaohongshu asked for a login or verification. Try again later.
+		- `XHS-NETWORK`: The site could not be reached. Check your connection.
+		- `XHS-NO-DATA`: The page came back without note data. Try again later, and report it if it persists.
+		- `XHS-FORMAT`: Xiaohongshu changed its page format. Open an issue with the whole message.
 - **Media not downloading**:
 	- Ensure the "Download media" option is enabled in the modal or settings.
 	- Check for network issues or restrictions on the media URLs.
@@ -167,7 +171,7 @@ This plugin is licensed under the MIT License. See the [LICENSE](LICENSE) file f
 
 # 小红书导入器 for Obsidian <a id="chinese-readme"></a>
 
-**版本**：1.1.3  
+**版本**：1.1.4  
 **作者**：bnchiang96  
 **代码仓库**：[https://github.com/bnchiang96/xiaohongshu-importer](https://github.com/bnchiang96/xiaohongshu-importer)  
 **许可证**：MIT
@@ -204,7 +208,7 @@ This plugin is licensed under the MIT License. See the [LICENSE](LICENSE) file f
 
 如果您更喜欢手动安装插件或需要特定版本，可以直接下载发布文件并安装。
 
-1. 从 GitHub 发布页面下载最新的发布 ZIP 文件：[Xiaohongshu-Importer-v1.1.3.zip](https://github.com/bnchiang96/xiaohongshu-importer/releases/download/1.1.3/Xiaohongshu-Importer-v1.1.3.zip)。
+1. 从 GitHub 发布页面下载最新的发布 ZIP 文件：[Xiaohongshu-Importer-v1.1.4.zip](https://github.com/bonchiang96/xiaohongshu-importer/releases/download/1.1.4/Xiaohongshu-Importer-v1.1.4.zip)。
 2. 解压 ZIP 文件，获取 `main.js`、`manifest.json` 和 `styles.css`。
 3. 将这些文件复制到您的 Obsidian 知识库的插件目录：
 	- 桌面端：`<vault>/.obsidian/plugins/xiaohongshu-importer/`
@@ -266,8 +270,12 @@ This plugin is licensed under the MIT License. See the [LICENSE](LICENSE) file f
 - **“文本中未找到有效的小红书 URL”**：
 	- 确保您粘贴了一个有效的小红书分享链接或包含 URL 的文本（包括 `http://xhslink.com/a/...`、`discovery/item` 或 `explore` URL）。
 - **“无法导入笔记”**：
-	- 检查您的网络连接并确保 URL 可访问。
-	- 确认笔记是公开的且未受限制。
+	- 导入失败时不会建立笔记。讯息里的代码会说明原因：
+		- `XHS-UNAVAILABLE`：小红书没有给出这篇笔记。可能已删除、设为私密、链接过期，或您的网络被限制。请重新复制分享链接再试。
+		- `XHS-LOGIN`：小红书要求登录或验证。请稍后再试。
+		- `XHS-NETWORK`：连接不到小红书。请检查您的网络连接。
+		- `XHS-NO-DATA`：返回的页面里没有笔记资料。请稍后再试；如果一直这样，请回报。
+		- `XHS-FORMAT`：小红书的页面格式改了。请开一个 issue，并附上整段讯息。
 - **媒体未下载**：
 	- 确保在弹窗或设置中启用了“下载媒体”选项。
 	- 检查网络问题或媒体 URL 的限制。

@@ -6,7 +6,7 @@ const banner =
 	`/*
  * Xiaohongshu Importer plugin
  * Author: bnchiang96
- * Version: 1.1.2
+ * Version: 1.1.4
  */
 `;
 
